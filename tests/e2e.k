@@ -1,6 +1,7 @@
 import std;
 import container_registry from "..";
 import net;
+import os;
 fn trial(l: i64, mode: i64) {
     let c = net::connect_tcp("127.0.0.1", net::local_port(l), 1000); assert(c > 0);
     let peer = net::accept(l, 1000); assert(peer > 0); defer net::close(peer);
@@ -26,5 +27,49 @@ fn trial(l: i64, mode: i64) {
 }
 fn main() { let l = net::listen_tcp("127.0.0.1", 0); assert(l > 0); defer net::close(l);
     for i in 8 { trial(l, i); }
+    let root = str("mirror-", random_seed()); assert(make_dir(root));
+    let text = """
+    mirrors:
+      "app.test:5001":
+        endpoint:
+          - "https://mirror.test"
+          - "mirror.test/v2"
+          - "https://cache.test/custom"
+        rewrite:
+          "^source/(.*)": "kense/$1"
+      "*":
+        endpoint: ["mirror.test"]
+    configs:
+      "mirror.test":
+        tls:
+          ca_file: "/ca.pem"
+          cert_file: "/client.pem"
+          key_file: "/client.key"
+    """;
+    let file = str(root, "/app.test:5001/hosts.toml");
+    let fallback = str(root, "/_default/hosts.toml");
+    let mirror = str(root, "/mirror.test/hosts.toml");
+    for i in 2 { assert(container_registry::sync_yaml(root, text, "cache.test", true) == 0); }
+    var orig = str(""); assert(read_file(file, orig) && file_exists(fallback) && file_exists(mirror));
+    assert(find(orig, "server = ") < 0 && find(orig, "override_path = true") >= 0 && find(orig, "client = [[\"/client.pem\", \"/client.key\"]]") >= 0);
+    let at = find(orig, "[host.\"https://cache.test/custom\"]"); assert(at > 0 && find(orig[at..], ".rewrite") < 0 && find(orig[at..], "/client.pem") < 0);
+    assert(find(orig[..at], "\"^source/(.*)\" = \"kense/$1\"") >= 0);
+    let handmade = str(root, "/user.test"); let user = str(handmade, "/hosts.toml");
+    assert(make_dir(handmade) && write_file(user, "# managed by user\n"));
+    let conflict = "mirrors:\n  app.test:5001:\n    endpoint: [new.test]\n  user.test:\n    endpoint: [x.test]\n";
+    assert(container_registry::sync_yaml(root, conflict, "", false) == 3);
+    var unchanged = str(""); assert(read_file(file, unchanged) && unchanged == orig);
+    let errors = ["mirrors: []", "mirrors:\n  x.test:\n    endpoint: [bad?host]", "mirrors: {}\nmirrors: {}\n", "configs:\n  x.test:\n    tls:\n      cert_file: /unpaired", "configs:\n  x.test:\n    tls:\n      insecure_skip_verify: true", "mirrors:\n  ../x:\n    endpoint: [x.test]"];
+    for bad in errors {
+        assert(container_registry::sync_yaml(root, bad, "", false) == 1);
+        var after = str(""); assert(read_file(file, after) && after == orig);
+    }
+    let sibling = str(root, "/mirror.test/owner"); assert(write_file(sibling, "keep"));
+    assert(container_registry::sync_yaml(root, "mirrors: {}\n", "", false) == 0);
+    assert(!file_exists(file) && !file_exists(fallback) && !file_exists(mirror));
+    var owned = str(""); assert(read_file(user, owned) && owned == "# managed by user\n" && file_exists(sibling));
+    assert(delete_file(user) && delete_file(sibling) && delete_dir(handmade));
+    for name in ["mirror.test", "_default", "app.test:5001"] { assert(delete_dir(str(root, "/", name))); }
+    assert(delete_dir(root));
     print("E2E OK");
 }

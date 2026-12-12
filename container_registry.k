@@ -1,4 +1,8 @@
 namespace container_registry;
+import os;
+import .internal.registry_yaml;
+import .internal.registry_val;
+import .internal.registry_ip;
 import std;
 import net;
 import .internal.registry_http;
@@ -45,4 +49,298 @@ fn get_blob(fd: i64, host: const u8[:], repo: const u8[:], digest: const u8[:], 
     if status == -4 { return 4; } if status == -3 { return 5; } if status == -2 { return 3; } if status < 0 { return 2; }
     if status != 200 { return status; }
     return verify_blob(body, digest, size, out);
+}
+fn alpha(c: u8) -> bool { return (c >= 97 && c <= 122) || (c >= 48 && c <= 57); }
+fn word(c: u8) -> bool { return alpha(c) || (c >= 65 && c <= 90); }
+fn registry(s: const u8[:]) -> bool {
+    if s.len == 0 { return false; } var p = 0;
+    if s[0] == 91 {
+        while p < s.len && s[p] != 93 { p += 1; }
+        var ip: u8[16] = [0; 16];
+        if p == s.len || registry_ip::parse(s[1..p], ip) != 16 { return false; } p += 1;
+    } else {
+        while p < s.len && s[p] != 58 { p += 1; }
+        if p == 0 || p > 253 || s[p - 1] == 46 { return false; }
+        for label in split(s[0..p], '.') {
+            if label.len == 0 || label.len > 63 || !word(label[0]) || !word(label[label.len - 1]) { return false; }
+            for c in label { if !word(c) && c != 45 { return false; } }
+        }
+    }
+    if p == s.len { return true; }
+    if s[p] != 58 || p + 1 == s.len || s.len - p > 6 { return false; }
+    var port = 0; for c in s[p + 1..] { if c < 48 || c > 57 { return false; } port = port * 10 + c - 48; }
+    return port > 0 && port <= 65535;
+}
+
+struct Endpoint {
+    registry_name: u8[..260] = "", authority: u8[..260] = "", url: u8[..1050] = "",
+    override_path: bool      = false, embedded: bool = false,
+}
+struct Trust {
+    host: u8[..260], ca: u8[..1024] = "", cert: u8[..1024] = "", key: u8[..1024] = "",
+}
+struct Rewrite { pattern: u8[..512], replacement: u8[..512] }
+
+fn local_port(host: const u8[:]) -> bool {
+    var end = host.len;
+    while end > 0 && host[end - 1] != ':' { end -= 1; }
+    if end == 0 || host[end..] == "443" || ends_with(host, "]") { return false; }
+    let name = host[..end - 1]; if name == "localhost" { return true; }
+    var ip: u8[16] = [0; 16];
+    if starts_with(name, "[") && ends_with(name, "]") {
+        if registry_ip::parse(name[1..name.len - 1], ip) != 16 { return false; }
+        for i in 15 { if ip[i] != 0 { return false; } }
+        return ip[15] == 1;
+    }
+    return registry_ip::parse(name, ip) == 4 && ip[0] == 127;
+}
+fn endpoint(input: const u8[:], embedded: const u8[:], out: Endpoint&) -> bool {
+    if input.len == 0 || input.len > 1024 { return false; }
+    let scheme, rest, explicit = split_once(input, "://");
+    if explicit && scheme != "https" && scheme != "http" { return false; }
+    let address = if explicit { rest } else { input };
+    let host, path, slash = split_once(address, '/');
+    if host.len > 260 || !registry(host) { return false; }
+    if path.len > 0 {
+        if path[0] == '/' { return false; }
+        for segment in split(path, '/') {
+            if segment == "." || segment == ".." { return false; }
+            for c in segment { if !word(c) && c != '-' && c != '.' && c != '_' && c != '~' { return false; } }
+        }
+    }
+    let internal = host == embedded;
+    let proto = if explicit { scheme } else if !internal && local_port(host) { "http" } else { "https" };
+    let authority = if host == "docker.io" { "registry-1.docker.io" } else { host };
+    let name = if authority == "registry-1.docker.io" { "docker.io" } else { host };
+    let custom = slash && path.len > 0 && path != "v2";
+    let url = str(proto, "://", authority, "/", if custom { path } else { "v2" });
+    out = Endpoint { name, authority, url, custom, internal }; return true;
+}
+fn quoted(text: const u8[:], buf: u8[>..]&) -> bool {
+    buf.push(34);
+    for c in text {
+        if c < 32 || c > 126 { return false; }
+        if c == 34 || c == 92 { buf.push(92); }
+        buf.push(c);
+    }
+    buf.push(34); return true;
+}
+fn tls_index(trust: const Trust[:], ep: const Endpoint&) -> i64 {
+    var found = -1;
+    for i in trust.len {
+        if trust[i].host[..] == ep.authority[..] { return i; }
+        if trust[i].host[..] == ep.registry_name[..] { found = i; }
+    }
+    return found;
+}
+fn tls_fields(trust: const Trust[:], ep: const Endpoint&, data: u8[>..]&) -> bool {
+    let pos = tls_index(trust, ep); if pos < 0 { return true; }
+    let t = trust[pos];
+    if ep.url.len > 0 && !starts_with(ep.url, "https://") { return false; }
+    if t.ca.len > 0 {
+        data.append("ca = ["); if !quoted(t.ca, data) { return false; } data.append("]\n");
+    }
+    if t.cert.len > 0 {
+        data.append("client = [["); if !quoted(t.cert, data) { return false; }
+        data.append(", "); if !quoted(t.key, data) { return false; } data.append("]]\n");
+    }
+    return true;
+}
+fn managed_header() -> const u8[:] { return "# File generated by k3s. DO NOT EDIT.\n"; }
+fn render_hosts(origin: const u8[:], mirrors: const u8[:][:], trust: const Trust[:], rules: const Rewrite[:], embedded: const u8[:], no_default: bool, out: u8[>..]&) -> bool {
+    if (origin != "*" && !registry(origin)) || origin.len > 260 || mirrors.len > 64 || trust.len > 128 || rules.len > 64 || (embedded.len > 0 && !registry(embedded)) { return false; }
+    for i in trust.len {
+        let t = trust[i];
+        if t.host[..] != "*" && !registry(t.host) { return false; }
+        if (t.cert.len == 0) != (t.key.len == 0) || (t.ca.len == 0 && t.cert.len == 0) { return false; }
+        for p in [t.ca[..], t.cert[..], t.key[..]] {
+            if p.len > 0 && !starts_with(p, "/") { return false; }
+            for c in p { if c < 32 || c > 126 { return false; } }
+        }
+        for j in i { if t.host[..] == trust[j].host[..] { return false; } }
+    }
+    for i in rules.len {
+        if rules[i].pattern.len == 0 { return false; }
+        for j in i { if rules[i].pattern[..] == rules[j].pattern[..] { return false; } }
+    }
+    var server = Endpoint { registry_name: "*", authority: "*", .. };
+    if origin != "*" && !endpoint(origin, embedded, server) { return false; }
+    if starts_with(server.url, "http://") && tls_index(trust, server) >= 0 {
+        if !endpoint(str("https://", origin), embedded, server) { return false; }
+    }
+    var data = str(managed_header());
+    if !no_default {
+        data.append(str("server = \"", server.url[..], "\"\ncapabilities = [\"pull\", \"resolve\", \"push\"]\n"));
+        if !tls_fields(trust, server, data) { return false; }
+    }
+    data.append("[host]\n");
+    var selected: Endpoint[>..] = [];
+    for i in mirrors.len {
+        var ep = Endpoint { .. }; if !endpoint(mirrors[i], embedded, ep) { return false; }
+        var duplicate = false;
+        for prev in selected { if prev.url[..] == ep.url[..] { duplicate = true; break; } }
+        if duplicate || (!no_default && i + 1 == mirrors.len && server.url[..] == ep.url[..]) { continue; }
+        selected.push(ep);
+        data.append(str("[host.\"", ep.url[..], "\"]\ncapabilities = [\"pull\", \"resolve\"]\n"));
+        if ep.override_path { data.append("override_path = true\n"); }
+        if !tls_fields(trust, ep, data) { return false; }
+        if !ep.embedded && rules.len > 0 {
+            data.append(str("[host.\"", ep.url[..], "\".rewrite]\n"));
+            for rule in rules {
+                if !quoted(rule.pattern, data) { return false; }
+                data.append(" = "); if !quoted(rule.replacement, data) { return false; }
+                data.push(10);
+            }
+        }
+        if data.len > 1048576 { return false; }
+    }
+    if no_default && selected.len == 0 { return false; }
+    out.clear(); out.append(data); return true;
+}
+// The caller owns the root directory. Only replace files marked as generated.
+fn install_hosts(root: const u8[:], origin: const u8[:], mirrors: const u8[:][:], trust: const Trust[:], rules: const Rewrite[:], embedded: const u8[:], no_default: bool) -> i64 {
+    if root.len == 0 || root.len > 1024 || contains(root, 0) || stat_kind(root, false) != 2 { return 1; }
+    var data = str(""); if !render_hosts(origin, mirrors, trust, rules, embedded, no_default, data) { return 1; }
+    return save_hosts(root, origin, data);
+}
+fn save_hosts(root: const u8[:], origin: const u8[:], data: const u8[:], check_only: bool = false) -> i64 {
+    if (origin != "*" && !registry(origin)) || !starts_with(data, managed_header()) || stat_kind(root, false) != 2 { return 1; }
+    let dir = str(root, "/", if origin == "*" { "_default" } else { origin });
+    if check_only && stat_kind(dir, false) == 0 { return 0; }
+    if stat_kind(dir, false) == 0 && !make_dir(dir) { return 2; }
+    if stat_kind(dir, false) != 2 { return 2; }
+    let file = str(dir, "/hosts.toml"); let kind = stat_kind(file, false);
+    if kind != 0 {
+        var old = str("");
+        if kind != 1 || stat_size(file, false) > 1048576 || !read_file(file, old) || !starts_with(old, managed_header()) { return 3; }
+        if old == data { return 0; }
+    }
+    if check_only { return 0; }
+    return if write_file_atomic(file, data) { 0 } else { 2 };
+}
+fn keys_only(p: const registry_val::Pool&, id: i64, allowed: const u8[:][:]) -> bool {
+    if id < 0 || p.vals[id].kind != registry_val::KIND_OBJ { return false; }
+    var cur = p.vals[id].first;
+    while cur >= 0 {
+        let key = registry_val::sget(p, p.entries[cur].key);
+        var found = false; for name in allowed { if name == key { found = true; } }
+        if !found { return false; }
+        cur = p.entries[cur].next;
+    }
+    return true;
+}
+fn trust_yaml(p: const registry_val::Pool&, id: i64, trust: Trust[>..]&) -> bool {
+    if id < 0 { return true; }
+    if p.vals[id].kind != registry_val::KIND_OBJ || p.vals[id].count > 128 { return false; }
+    var cur = p.vals[id].first;
+    while cur >= 0 {
+        let entry = p.entries[cur]; cur = entry.next;
+        let host = registry_val::sget(p, entry.key);
+        if host.len > 260 || !keys_only(p, entry.val, ["tls"]) { return false; }
+        let tls = registry_val::obj_get(p, entry.val, "tls");
+        if !keys_only(p, tls, ["ca_file", "cert_file", "key_file", "insecure_skip_verify"]) { return false; }
+        let skip = registry_val::obj_get(p, tls, "insecure_skip_verify");
+        if skip >= 0 && (p.vals[skip].kind != registry_val::KIND_BOOL || p.vals[skip].bval) { return false; }
+        for field in ["ca_file", "cert_file", "key_file"] {
+            let slot = registry_val::obj_get(p, tls, field);
+            if slot >= 0 && (p.vals[slot].kind != registry_val::KIND_STR || registry_val::as_str(p, slot).len > 1024) { return false; }
+        }
+        let ca = registry_val::obj_get_str(p, tls, "ca_file");
+        let cert = registry_val::obj_get_str(p, tls, "cert_file");
+        let key = registry_val::obj_get_str(p, tls, "key_file");
+        trust.push(Trust { host, ca, cert, key });
+    }
+    return true;
+}
+fn mirror_yaml(p: const registry_val::Pool&, host: const u8[:], id: i64, trust: const Trust[:], embedded: const u8[:], no_default: bool, out: u8[>..]&) -> bool {
+    if !keys_only(p, id, ["endpoint", "rewrite"]) { return false; }
+    let group = registry_val::obj_get(p, id, "endpoint"); let count = registry_val::arr_len(p, group);
+    if count <= 0 || count > 64 { return false; }
+    var endpoints: const u8[:][64] = [""; 64];
+    for i in count {
+        let value = registry_val::as_str(p, registry_val::arr_get(p, group, i));
+        if value.len == 0 { return false; }
+        endpoints[i] = value;
+    }
+    var rules: Rewrite[>..] = [];
+    let r = registry_val::obj_get(p, id, "rewrite");
+    if r >= 0 {
+        if p.vals[r].kind != registry_val::KIND_OBJ || p.vals[r].count > 64 { return false; }
+        var cur = p.vals[r].first;
+        while cur >= 0 {
+            let e = p.entries[cur]; cur = e.next;
+            let pattern = registry_val::sget(p, e.key); let replacement = registry_val::as_str(p, e.val);
+            if pattern.len > 512 || replacement.len > 512 || p.vals[e.val].kind != registry_val::KIND_STR { return false; }
+            rules.push(Rewrite { pattern, replacement });
+        }
+    }
+    return render_hosts(host, endpoints[..count], trust, rules, embedded, no_default, out);
+}
+fn hosts_yaml(text: const u8[:], origin: const u8[:], embedded: const u8[:], no_default: bool, out: u8[>..]&) -> bool {
+    if text.len == 0 || text.len > 1048576 || contains(text, 0) || (origin != "*" && !registry(origin)) { return false; }
+    var p = registry_val::Pool { .. };
+    let doc, err = registry_yaml::parse(p, text);
+    if err.len != 0 || !keys_only(p, doc, ["mirrors", "configs"]) { return false; }
+    var trust: Trust[>..] = [];
+    let configs = registry_val::obj_get(p, doc, "configs");
+    if !trust_yaml(p, configs, trust) { return false; }
+    let group = registry_val::obj_get(p, doc, "mirrors");
+    if group >= 0 && (p.vals[group].kind != registry_val::KIND_OBJ || p.vals[group].count > 128) { return false; }
+    let id = registry_val::obj_get(p, group, origin);
+    if id >= 0 { return mirror_yaml(p, origin, id, trust, embedded, no_default, out); }
+    if registry_val::obj_get(p, configs, origin) < 0 { return false; }
+    return render_hosts(origin, [], trust, [], embedded, false, out);
+}
+fn install_yaml(root: const u8[:], text: const u8[:], origin: const u8[:], embedded: const u8[:], no_default: bool) -> i64 {
+    var data = str("");
+    if root.len == 0 || root.len > 1024 || contains(root, 0) || !hosts_yaml(text, origin, embedded, no_default, data) { return 1; }
+    return save_hosts(root, origin, data);
+}
+
+struct HostFile { origin: u8[..260], start: i64, size: i64 }
+fn sync_yaml(root: const u8[:], text: const u8[:], embedded: const u8[:], no_default: bool) -> i64 {
+    if root.len == 0 || root.len > 1024 || contains(root, 0) || stat_kind(root, false) != 2 || text.len == 0 || text.len > 1048576 || contains(text, 0) { return 1; }
+    var p = registry_val::Pool { .. };
+    let doc, err = registry_yaml::parse(p, text);
+    if err.len != 0 || !keys_only(p, doc, ["mirrors", "configs"]) { return 1; }
+    var trust: Trust[>..] = [];
+    let configs = registry_val::obj_get(p, doc, "configs");
+    if !trust_yaml(p, configs, trust) { return 1; }
+    let group = registry_val::obj_get(p, doc, "mirrors");
+    if group >= 0 && (p.vals[group].kind != registry_val::KIND_OBJ || p.vals[group].count > 128) { return 1; }
+    var docs: HostFile[>..] = []; var all = str("");
+    for id in [group, configs] {
+        if id < 0 { continue; }
+        var cur = p.vals[id].first;
+        while cur >= 0 {
+            let e = p.entries[cur]; cur = e.next;
+            let host = registry_val::sget(p, e.key);
+            if id == configs && registry_val::obj_get(p, group, host) >= 0 { continue; }
+            var data = str("");
+            let ok = if id == group { mirror_yaml(p, host, e.val, trust, embedded, no_default, data) } else { render_hosts(host, [], trust, [], embedded, false, data) };
+            if !ok || data.len + all.len > 8388608 { return 1; }
+            let rc = save_hosts(root, host, data, true); if rc != 0 { return rc; }
+            docs.push(HostFile { host, all.len, data.len }); all.append(data);
+        }
+    }
+    var listing = str(""); if !list_dir(root, listing) { return 2; }
+    var stale: HostFile[>..] = [];
+    for name in split(listing, 10) {
+        if name.len > 260 || (name != "_default" && !registry(name)) { continue; }
+        let origin = if name == "_default" { "*" } else { name };
+        var wanted = false;
+        for f in docs { if origin == f.origin[..] { wanted = true; break; } }
+        if wanted { continue; }
+        let dir = str(root, "/", name); if stat_kind(dir, false) != 2 { continue; }
+        let file = str(dir, "/hosts.toml");
+        if stat_kind(file, false) != 1 || stat_size(file, false) > 1048576 { continue; }
+        var old = str(""); if !read_file(file, old) { return 2; }
+        if starts_with(old, managed_header()) { stale.push(HostFile { name, 0, 0 }); }
+    }
+    for f in docs {
+        let rc = save_hosts(root, f.origin, all[f.start..f.start + f.size]);
+        if rc != 0 { return rc; }
+    }
+    for f in stale { if !delete_file(str(root, "/", f.origin[..], "/hosts.toml")) { return 2; } }
+    return 0;
 }
