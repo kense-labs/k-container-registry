@@ -13,3 +13,16 @@ registry_diagnostic(error) -> Diagnostic
 | 成功 | 返回对象状态及事件，可按[验收用例](ACCEPTANCE.md)复核 |
 | 失败 | 保留错误分类和出错上下文。启动失败后回收临时资源 |
 | 生命周期 | 调用方持有输入。跨调用保存的数据须显式复制或转移所有权 |
+
+## 已实现的实验性接口
+
+get_blob 接管一个已连接的明文套接字，读取有 Content-Length 的 Registry v2 对象，成功才追加到输出。协议与大小上限见 verification/contract.json。
+
+### Registry 主机配置
+
+- endpoint(input, embedded, out) 归一化主机、端口、协议和路径。支持 IPv4、带方括号的 IPv6、DNS 名和 docker.io 别名。显式协议限 HTTP 和 HTTPS。环回非 443 端口在未指定协议时使用 HTTP，内嵌镜像源除外。
+- render_hosts(origin, mirrors, trust, rules, embedded, no_default, out) 按输入顺序去重，默认端点移到 server，内嵌端点不写 rewrite。Trust 仅保存绝对路径。证书和私钥成对提供，有 TLS 配置的显式 HTTP 镜像端点会被拒绝。no_default 对镜像条目省略 server，不保证运行时的网络隔离。
+- hosts_yaml(text, origin, embedded, no_default, out) 选择一个源。sync_yaml(root, text, embedded, no_default) 预检全部配置后更新专用 Linux 目录。支持 mirrors.endpoint、rewrite、configs.tls 的 ca_file、cert_file、key_file 及显式 false 的 insecure_skip_verify。双向 TLS 握手由 containerd 执行。未实现密码、令牌、跳过验证或完整 YAML 规范。正则表达式由运行时编译。
+- sync_yaml 成功返回 0，输入不支持返回 1，目录或写入错误返回 2，目标文件未受管理或不可安全覆盖返回 3。单文件原子替换，失败不回滚已完成的其他文件。只清理带生成标头的过期 hosts.toml，保留同目录文件和手写配置。调用方需独占可信目录。星号写入 _default。空映射表示清除受管配置。
+
+输入上限 1 MiB，解析调用深度 48，最多 128 项镜像配置及 128 项 TLS 配置，每源最多 64 个端点和 64 条规则。单文件 1 MiB，合计 8 MiB。输出 TOML 支持可打印 ASCII，失败不替换调用方缓冲区。
