@@ -101,7 +101,7 @@ fn main() { let hashes = ["sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b93
     // 1572..1603 (32): spegel_route_plan (local_has x is_mirror_header x has_peers x req_kind).
     for lh in 2 { for mh in 2 { for hp in 2 { for rk in 4 {
         let req = container_registry::SpegelReq {
-            kind: if rk == 3 { 0 } else if rk == 2 { 2 } else { 1 },
+            kind:   if rk == 3 { 0 } else if rk == 2 { 2 } else { 1 },
             origin: "docker.io", repo: "rancher/pause", ref: dig,
         };
         let peers = if hp == 1 { "10.0.0.2:5001\n10.0.0.3:5001" } else { "" };

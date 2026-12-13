@@ -347,7 +347,7 @@ fn sync_yaml(root: const u8[:], text: const u8[:], embedded: const u8[:], no_def
 
 // Spegel distributed OCI mirror request parsing, loop prevention, and peer routing (spegel-org/spegel).
 struct SpegelReq {
-    kind:   i64      = 0, // 1=manifest, 2=blob
+    kind:   i64       = 0, // 1=manifest, 2=blob
     origin: u8[..260] = "",
     repo:   u8[..255] = "",
     ref:    u8[..128] = "",
