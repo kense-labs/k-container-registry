@@ -65,4 +65,69 @@ fn main() { let hashes = ["sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b93
         let post = if want { find(result, path) >= 0 && (find(result, "client = ") >= 0) == (cert == 1) && find(result, "skip_verify") < 0 } else { result == "old" };
         law(n, want, ok, post); n += 1;
     } } } } }
+
+    // 1524..1555 (32): spegel_parse_request across path, origin, allow_latest.
+    let dig = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let p2 = str("/v2/rancher/pause/manifests/", dig);
+    let p3 = str("/v2/rancher/pause/blobs/", dig);
+    let sp_paths = [
+        "/v2/rancher/pause/manifests/v3.9",
+        "/v2/rancher/pause/manifests/latest",
+        p2[..],
+        p3[..],
+        "/v2/rancher/pause/blobs/not-a-digest",
+        "/v1/rancher/pause/manifests/v1",
+        "/v2/../bad/manifests/v1",
+        "/v2/rancher/pause/manifests/v1/extra",
+    ];
+    let sp_origins = ["docker.io", "localhost:5001"];
+    for pi in 8 { for oi in 2 { for al in 2 {
+        var req = container_registry::SpegelReq { repo: "keep", .. };
+        let ok = container_registry::spegel_parse_request(sp_paths[pi], sp_origins[oi], al == 1, req);
+        let want = oi == 0 && (pi == 0 || pi == 2 || pi == 3 || (pi == 1 && al == 1));
+        let post = if want { req.origin[..] == "docker.io" && req.kind == (if pi == 3 { 2 } else { 1 }) } else { req.repo[..] == "keep" };
+        law(n, want, ok, post); n += 1;
+    } } }
+
+    // 1556..1571 (16): spegel_mirror_allowed (exact, wildcard, loopback always blocked).
+    let mo_orig = ["docker.io", "ghcr.io", "localhost:5001", "127.0.0.1:5001"];
+    let mo_cfgs = ["docker.io", "*", "_default", "quay.io"];
+    for oi in 4 { for ci in 4 {
+        let got = container_registry::spegel_mirror_allowed(mo_orig[oi], mo_cfgs[ci]);
+        let want = oi < 2 && (ci == 1 || ci == 2 || (oi == 0 && ci == 0));
+        law(n, want, got, true); n += 1;
+    } }
+
+    // 1572..1603 (32): spegel_route_plan (local_has x is_mirror_header x has_peers x req_kind).
+    for lh in 2 { for mh in 2 { for hp in 2 { for rk in 4 {
+        let req = container_registry::SpegelReq {
+            kind: if rk == 3 { 0 } else if rk == 2 { 2 } else { 1 },
+            origin: "docker.io", repo: "rancher/pause", ref: dig,
+        };
+        let peers = if hp == 1 { "10.0.0.2:5001\n10.0.0.3:5001" } else { "" };
+        var peer = str("");
+        let rc = container_registry::spegel_route_plan(req, mh == 1, lh == 1, peers, peer);
+        let want_rc: i64 = if rk == 3 { -1 }
+            else if lh == 1 { 0 }
+            else if mh == 1 { 2 }
+            else if hp == 1 { 1 }
+            else { 3 };
+        let post = if want_rc == 1 { peer[..] == "10.0.0.2:5001" } else { peer.len == 0 };
+        law(n, want_rc >= 0, rc == want_rc && rc >= 0, post); n += 1;
+    } } } }
+
+    // 1604..1619 (16): SpegelPeerTable advertise/dedupe/resolve(exclude self)/withdraw.
+    for i in 16 {
+        var tbl = container_registry::SpegelPeerTable { .. };
+        let a1 = container_registry::spegel_advertise(tbl, dig, "10.0.0.2:5001");
+        let a2 = container_registry::spegel_advertise(tbl, dig, "10.0.0.2:5001"); // dedupe
+        let a3 = container_registry::spegel_advertise(tbl, dig, if i % 4 == 3 { "bad?peer" } else { "10.0.0.3:5001" });
+        let w = if i % 2 == 1 { container_registry::spegel_withdraw(tbl, dig, "10.0.0.2:5001") } else { true };
+        var res = str("");
+        let cnt = container_registry::spegel_resolve(tbl, dig, if i >= 8 { "10.0.0.3:5001" } else { "10.0.0.9:5001" }, res);
+        let has2 = i % 2 == 0;
+        let has3 = i % 4 != 3 && i < 8;
+        let want_cnt: i64 = (if has2 { 1 } else { 0 }) + (if has3 { 1 } else { 0 });
+        law(n, true, a1 && a2 && (a3 == (i % 4 != 3)) && w && cnt == want_cnt, true); n += 1;
+    }
 }

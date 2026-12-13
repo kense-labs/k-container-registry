@@ -344,3 +344,105 @@ fn sync_yaml(root: const u8[:], text: const u8[:], embedded: const u8[:], no_def
     for f in stale { if !delete_file(str(root, "/", f.origin[..], "/hosts.toml")) { return 2; } }
     return 0;
 }
+
+// Spegel distributed OCI mirror request parsing, loop prevention, and peer routing (spegel-org/spegel).
+struct SpegelReq {
+    kind:   i64      = 0, // 1=manifest, 2=blob
+    origin: u8[..260] = "",
+    repo:   u8[..255] = "",
+    ref:    u8[..128] = "",
+}
+fn valid_tag(t: const u8[:]) -> bool {
+    if t.len == 0 || t.len > 128 || t[0] == '.' || t[0] == '-' { return false; }
+    for c in t { if !(word(c) || c == '_' || c == '.' || c == '-') { return false; } }
+    return true;
+}
+fn is_loopback_origin(origin: const u8[:]) -> bool {
+    return local_port(origin) || origin == "localhost" || starts_with(origin, "127.") || origin == "[::1]";
+}
+fn spegel_parse_request(path: const u8[:], query_ns: const u8[:], allow_latest: bool, out: SpegelReq&) -> bool {
+    if !starts_with(path, "/v2/") || query_ns.len == 0 || query_ns.len > 260 || !registry(query_ns) || is_loopback_origin(query_ns) { return false; }
+    let rest = path[4..];
+    var kind: i64 = 0;
+    var split_at = -1;
+    var seg_len = 0;
+    let mpos = find(rest, "/manifests/");
+    let bpos = find(rest, "/blobs/");
+    if mpos > 0 && bpos < 0 { kind = 1; split_at = mpos; seg_len = 11; }
+    else if bpos > 0 && mpos < 0 { kind = 2; split_at = bpos; seg_len = 7; }
+    else { return false; }
+    let repo = rest[..split_at];
+    let ref = rest[split_at + seg_len..];
+    if !valid_repo(repo) || ref.len == 0 || ref.len > 128 || contains(ref, '/') { return false; }
+    if kind == 2 {
+        if !valid_digest(ref) { return false; }
+    } else {
+        if !valid_digest(ref) && !valid_tag(ref) { return false; }
+        if !allow_latest && ref == "latest" { return false; }
+    }
+    out = SpegelReq { kind: kind, origin: query_ns, repo: repo, ref: ref };
+    return true;
+}
+fn spegel_mirror_allowed(origin: const u8[:], configured_nl: const u8[:]) -> bool {
+    if origin.len == 0 || origin.len > 260 || !registry(origin) || is_loopback_origin(origin) { return false; }
+    for line in split(configured_nl, '\n') {
+        if line.len == 0 { continue; }
+        if line == "*" || line == "_default" || line == origin { return true; }
+    }
+    return false;
+}
+// Returns: 0=SERVE_LOCAL, 1=PROXY_PEER, 2=MISS_NO_LOOP, 3=MISS_NO_PEERS, -1=invalid.
+fn spegel_route_plan(req: const SpegelReq&, is_mirror_header: bool, local_has: bool, peers_nl: const u8[:], peer_out: u8[>..]&) -> i64 {
+    if (req.kind != 1 && req.kind != 2) || req.repo.len == 0 || req.ref.len == 0 || peer_out.len != 0 { return -1; }
+    if local_has { return 0; }
+    if is_mirror_header { return 2; }
+    for peer in split(peers_nl, '\n') {
+        if peer.len > 0 && registry(peer) {
+            peer_out.append(peer);
+            return 1;
+        }
+    }
+    return 3;
+}
+struct PeerEntry {
+    active: bool      = false,
+    key:    u8[..128] = "",
+    peer:   u8[..260] = "",
+}
+struct SpegelPeerTable {
+    entries: PeerEntry[64] = [PeerEntry { .. }; 64],
+}
+fn spegel_advertise(tbl: SpegelPeerTable&, key: const u8[:], peer: const u8[:]) -> bool {
+    if key.len == 0 || key.len > 128 || peer.len == 0 || peer.len > 260 || !registry(peer) { return false; }
+    for i in 64 {
+        if tbl.entries[i].active && tbl.entries[i].key[..] == key && tbl.entries[i].peer[..] == peer { return true; }
+    }
+    for i in 64 {
+        if !tbl.entries[i].active {
+            tbl.entries[i] = PeerEntry { active: true, key: key, peer: peer };
+            return true;
+        }
+    }
+    return false;
+}
+fn spegel_withdraw(tbl: SpegelPeerTable&, key: const u8[:], peer: const u8[:]) -> bool {
+    for i in 64 {
+        if tbl.entries[i].active && tbl.entries[i].key[..] == key && tbl.entries[i].peer[..] == peer {
+            tbl.entries[i] = PeerEntry { .. };
+            return true;
+        }
+    }
+    return false;
+}
+fn spegel_resolve(tbl: const SpegelPeerTable&, key: const u8[:], self_peer: const u8[:], out_nl: u8[>..]&) -> i64 {
+    var count: i64 = 0;
+    for i in 64 {
+        let e = tbl.entries[i];
+        if e.active && e.key[..] == key && e.peer[..] != self_peer {
+            if count > 0 { out_nl.push('\n'); }
+            out_nl.append(e.peer);
+            count += 1;
+        }
+    }
+    return count;
+}

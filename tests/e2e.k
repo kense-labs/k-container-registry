@@ -71,5 +71,22 @@ fn main() { let l = net::listen_tcp("127.0.0.1", 0); assert(l > 0); defer net::c
     assert(delete_file(user) && delete_file(sibling) && delete_dir(handmade));
     for name in ["mirror.test", "_default", "app.test:5001"] { assert(delete_dir(str(root, "/", name))); }
     assert(delete_dir(root));
+
+    // Spegel distributed OCI mirror routing checks.
+    var sreq = container_registry::SpegelReq { .. };
+    let dig = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    assert(container_registry::spegel_parse_request(str("/v2/rancher/mirrored-pause/blobs/", dig), "docker.io", false, sreq) && sreq.kind == 2);
+    assert(!container_registry::spegel_parse_request("/v2/rancher/mirrored-pause/manifests/latest", "docker.io", false, sreq));
+    assert(container_registry::spegel_parse_request("/v2/rancher/mirrored-pause/manifests/latest", "docker.io", true, sreq) && sreq.kind == 1);
+    assert(container_registry::spegel_mirror_allowed("docker.io", "docker.io\nghcr.io") && !container_registry::spegel_mirror_allowed("127.0.0.1:5001", "*"));
+    var tbl = container_registry::SpegelPeerTable { .. };
+    assert(container_registry::spegel_advertise(tbl, dig, "10.0.0.2:5001") && container_registry::spegel_advertise(tbl, dig, "10.0.0.3:5001"));
+    var peers = str("");
+    assert(container_registry::spegel_resolve(tbl, dig, "10.0.0.2:5001", peers) == 1 && peers[..] == "10.0.0.3:5001");
+    var chosen = str("");
+    assert(container_registry::spegel_route_plan(sreq, false, false, peers, chosen) == 1 && chosen[..] == "10.0.0.3:5001");
+    chosen.clear();
+    assert(container_registry::spegel_route_plan(sreq, true, false, peers, chosen) == 2 && chosen.len == 0);
+    assert(container_registry::spegel_withdraw(tbl, dig, "10.0.0.3:5001"));
     print("E2E OK");
 }
