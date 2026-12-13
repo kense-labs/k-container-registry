@@ -26,3 +26,10 @@ get_blob 接管一个已连接的明文套接字，读取有 Content-Length 的 
 - sync_yaml 成功返回 0，输入不支持返回 1，目录或写入错误返回 2，目标文件未受管理或不可安全覆盖返回 3。单文件原子替换，失败不回滚已完成的其他文件。只清理带生成标头的过期 hosts.toml，保留同目录文件和手写配置。调用方需独占可信目录。星号写入 _default。空映射表示清除受管配置。
 
 输入上限 1 MiB，解析调用深度 48，最多 128 项镜像配置及 128 项 TLS 配置，每源最多 64 个端点和 64 条规则。单文件 1 MiB，合计 8 MiB。输出 TOML 支持可打印 ASCII，失败不替换调用方缓冲区。
+
+### Spegel 分布式镜像路由（github.com/spegel-org/spegel）
+
+- `spegel_parse_request(path, query_ns, allow_latest, req_out)`：解析 `/v2/<repo>/manifests/<ref>` 与 `/v2/<repo>/blobs/<digest>` 请求；校验来源注册表 `ns`（拒绝环回地址）与合法仓库名；按 K3s 默认策略拒绝 `latest` 标签（除非 `allow_latest=true`）。
+- `spegel_mirror_allowed(origin, configured_nl)`：匹配已配置的镜像源列表（支持 `*` 与 `_default` 通配，始终拒绝 `localhost`/环回地址防自镜像）。
+- `spegel_route_plan(req, is_mirror_header, local_has, peers_nl, peer_out)`：返回 `0(SERVE_LOCAL)`、`1(PROXY_PEER)`、`2(MISS_NO_LOOP)` 或 `3(MISS_NO_PEERS)`；携带对端镜像标记且本地缺失时必返 `MISS_NO_LOOP`，阻断 P2P 代理环路。
+- `SpegelPeerTable`（64 槽）：提供 `spegel_advertise`、`spegel_withdraw` 与 `spegel_resolve`（过滤自身节点与重复条目）。
