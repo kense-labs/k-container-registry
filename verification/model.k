@@ -165,7 +165,7 @@ fn main() { let hashes = ["sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b93
         "0000000000000000000000000000000000000000000000000000000000000000",
         "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
         "0123456789abcdef",
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef00"
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef00",
     ];
     for bi in 8 {
         for hdr_ok in 2 {
