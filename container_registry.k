@@ -446,3 +446,162 @@ fn spegel_resolve(tbl: const SpegelPeerTable&, key: const u8[:], self_peer: cons
     }
     return count;
 }
+
+// ---- github.com/libp2p/go-libp2p Multiaddr & Private Network PSK v1 ----
+
+struct Multiaddr {
+    host_kind: u8[..8]   = "ip4",
+    host:      u8[..128] = "",
+    proto:     u8[..8]   = "tcp",
+    port:      i64       = 0,
+    quic:      bool      = false,
+    peer_id:   u8[..64]  = "",
+}
+
+fn valid_b58(s: const u8[:]) -> bool {
+    if s.len < 40 || s.len > 64 { return false; }
+    for c in s {
+        let ok = (c >= '1' && c <= '9') || (c >= 'A' && c <= 'H') || (c >= 'J' && c <= 'N') || (c >= 'P' && c <= 'Z') || (c >= 'a' && c <= 'k') || (c >= 'm' && c <= 'z');
+        if !ok { return false; }
+    }
+    return true;
+}
+
+fn valid_ipv4_ma(s: const u8[:], is_loopback: bool&) -> bool {
+    var octs: i64[4] = [0; 4];
+    var idx:  i64    = 0;
+    var pos:  i64    = 0;
+    while pos <= s.len {
+        var end = pos;
+        while end < s.len && s[end] != '.' { end += 1; }
+        let part = s[pos..end];
+        if idx >= 4 || part.len == 0 || part.len > 3 || (part.len > 1 && part[0] == '0') { return false; }
+        var v: i64 = 0;
+        for c in part {
+            if c < '0' || c > '9' { return false; }
+            v = v * 10 + (c - '0');
+        }
+        if v > 255 { return false; }
+        octs[idx] = v;
+        idx += 1;
+        if end == s.len { break; }
+        pos = end + 1;
+    }
+    if idx != 4 { return false; }
+    is_loopback = octs[0] == 127 || (octs[0] == 0 && octs[1] == 0 && octs[2] == 0 && octs[3] == 0);
+    return true;
+}
+
+fn valid_dns4_ma(s: const u8[:], is_loopback: bool&) -> bool {
+    if s.len == 0 || s.len > 128 || s[0] == '.' || s[0] == '-' || s[s.len - 1] == '.' || s[s.len - 1] == '-' { return false; }
+    for c in s {
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.') { return false; }
+    }
+    is_loopback = s == "localhost";
+    return true;
+}
+
+fn multiaddr_parse(text: const u8[:], allow_loopback: bool, out: Multiaddr&) -> bool {
+    if text.len < 50 || text.len > 256 || text[0] != '/' || contains(text, 0) { return false; }
+    var parts: u8[..128][8] = [""; 8];
+    var n:     i64          = 0;
+    var pos:   i64          = 1;
+    while pos <= text.len {
+        var end = pos;
+        while end < text.len && text[end] != '/' { end += 1; }
+        let seg = text[pos..end];
+        if seg.len == 0 || seg.len > 128 || n >= 8 { return false; }
+        parts[n] = seg;
+        n += 1;
+        if end == text.len { break; }
+        pos = end + 1;
+    }
+    if n != 6 && n != 7 { return false; }
+    let hk = parts[0][..];
+    let host = parts[1][..];
+    let proto = parts[2][..];
+    let pstr = parts[3][..];
+    if hk != "ip4" && hk != "dns4" { return false; }
+    var loopb = false;
+    if hk == "ip4" { if !valid_ipv4_ma(host, loopb) { return false; } }
+    else { if !valid_dns4_ma(host, loopb) { return false; } }
+    if loopb && !allow_loopback { return false; }
+    if proto != "tcp" && proto != "udp" { return false; }
+    if pstr.len == 0 || pstr.len > 5 { return false; }
+    var port: i64 = 0;
+    for c in pstr {
+        if c < '0' || c > '9' { return false; }
+        port = port * 10 + (c - '0');
+    }
+    if port < 1 || port > 65535 { return false; }
+    var quic = false;
+    var p2p_idx: i64 = 4;
+    if n == 7 {
+        if proto != "udp" || parts[4][..] != "quic-v1" { return false; }
+        quic = true;
+        p2p_idx = 5;
+    } else if proto == "udp" {
+        return false;
+    }
+    if parts[p2p_idx][..] != "p2p" { return false; }
+    let pid = parts[p2p_idx + 1][..];
+    if !valid_b58(pid) { return false; }
+    out = Multiaddr { host_kind: hk, host: host, proto: proto, port: port, quic: quic, peer_id: pid };
+    return true;
+}
+
+fn multiaddr_format(ma: const Multiaddr&, out: u8[>..]&) -> bool {
+    if ma.port < 1 || ma.port > 65535 || !valid_b58(ma.peer_id[..]) { return false; }
+    out.clear();
+    if ma.quic {
+        format(out, "/", ma.host_kind[..], "/", ma.host[..], "/udp/", ma.port, "/quic-v1/p2p/", ma.peer_id[..]);
+    } else {
+        format(out, "/", ma.host_kind[..], "/", ma.host[..], "/", ma.proto[..], "/", ma.port, "/p2p/", ma.peer_id[..]);
+    }
+    return true;
+}
+
+fn hex_nibble_ma(c: u8) -> i32 {
+    if c >= '0' && c <= '9' { return (c - '0') as i32; }
+    if c >= 'a' && c <= 'f' { return (c - 'a') as i32 + 10; }
+    if c >= 'A' && c <= 'F' { return (c - 'A') as i32 + 10; }
+    return -1;
+}
+
+fn libp2p_psk_parse(text: const u8[:], key_out: u8[32]&) -> bool {
+    let hdr = "/key/swarm/psk/1.0.0/\n/base16/\n";
+    if !starts_with(text, hdr) { return false; }
+    var rest = text[hdr.len..];
+    while rest.len > 0 && (rest[rest.len - 1] == '\n' || rest[rest.len - 1] == '\r') {
+        rest = rest[..rest.len - 1];
+    }
+    if rest.len != 64 { return false; }
+    var tmp: u8[32] = [0; 32];
+    var all_zero = true;
+    for i in 32 {
+        let hi = hex_nibble_ma(rest[2 * i]);
+        let lo = hex_nibble_ma(rest[2 * i + 1]);
+        if hi < 0 || lo < 0 { return false; }
+        let b = ((hi << 4) | lo) as u8;
+        tmp[i] = b;
+        if b != 0 { all_zero = false; }
+    }
+    if all_zero { return false; }
+    for i in 32 { key_out[i] = tmp[i]; }
+    return true;
+}
+
+fn libp2p_psk_format(key: const u8[32]&, out: u8[>..]&) -> bool {
+    var zero_key = true;
+    for i in 32 { if key[i] != 0 { zero_key = false; } }
+    if zero_key { return false; }
+    let hex = "0123456789abcdef";
+    out.clear();
+    out.append("/key/swarm/psk/1.0.0/\n/base16/\n");
+    for i in 32 {
+        out.push(hex[(key[i] >> 4) as i64]);
+        out.push(hex[(key[i] & 15) as i64]);
+    }
+    out.push('\n');
+    return true;
+}

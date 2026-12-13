@@ -130,4 +130,58 @@ fn main() { let hashes = ["sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b93
         let want_cnt: i64 = (if has2 { 1 } else { 0 }) + (if has3 { 1 } else { 0 });
         law(n, true, a1 && a2 && (a3 == (i % 4 != 3)) && w && cnt == want_cnt, true); n += 1;
     }
+
+    // 1620..1651 (32): libp2p Multiaddr parse/format
+    let good_pid = "12D3KooWDpJ7As7BWAwRMfu1VU2WCqNjvq387JEYKDBj4kx6nXTN";
+    let bad_pid = "0OIlbadpeer";
+    for hi in 4 {
+        for pi in 2 {
+            for pt in 2 {
+                for alb in 2 {
+                    let hseg = if hi == 0 { "/ip4/10.0.0.5" } else if hi == 1 { "/ip4/127.0.0.1" } else if hi == 2 { "/dns4/node1.local" } else { "/ip4/999.0.0.1" };
+                    let tseg = if pi == 0 { "/tcp/5001" } else { "/udp/5001/quic-v1" };
+                    let pids = if pt == 0 { good_pid } else { bad_pid };
+                    let raw = str(hseg, tseg, "/p2p/", pids);
+                    var ma = container_registry::Multiaddr { port: 99, .. };
+                    let ok = container_registry::multiaddr_parse(raw[..], alb == 1, ma);
+                    let want = pt == 0 && (hi == 0 || hi == 2 || (hi == 1 && alb == 1));
+                    var post = !ok && ma.port == 99;
+                    if ok {
+                        var rt = str("");
+                        post = container_registry::multiaddr_format(ma, rt) && rt[..] == raw[..];
+                    }
+                    law(n, want, ok, post); n += 1;
+                }
+            }
+        }
+    }
+
+    // 1652..1683 (32): libp2p PSK v1 parse/format + all-zero weak key rejection
+    let psk_bodies: const u8[:][] = [
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "0000000000000000000000000000000000000000000000000000000000000001",
+        "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "0123456789abcdef",
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef00"
+    ];
+    for bi in 8 {
+        for hdr_ok in 2 {
+            for nl in 2 {
+                let hdr = if hdr_ok == 1 { "/key/swarm/psk/1.0.0/\n/base16/\n" } else { "/key/swarm/psk/2.0.0/\n/base16/\n" };
+                let raw = str(hdr, psk_bodies[bi], if nl == 1 { "\n" } else { "" });
+                var key: u8[32] = [7; 32];
+                let ok = container_registry::libp2p_psk_parse(raw[..], key);
+                let want = hdr_ok == 1 && bi < 4;
+                var post = !ok && key[0] == 7;
+                if ok {
+                    var out = str("");
+                    post = container_registry::libp2p_psk_format(key, out) && find(out[..], psk_bodies[bi]) >= 0;
+                }
+                law(n, want, ok, post); n += 1;
+            }
+        }
+    }
 }

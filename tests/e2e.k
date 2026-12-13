@@ -88,5 +88,22 @@ fn main() { let l = net::listen_tcp("127.0.0.1", 0); assert(l > 0); defer net::c
     chosen.clear();
     assert(container_registry::spegel_route_plan(sreq, true, false, peers, chosen) == 2 && chosen.len == 0);
     assert(container_registry::spegel_withdraw(tbl, dig, "10.0.0.3:5001"));
+
+    // libp2p Multiaddr & Private Network PSK v1
+    let pid = "12D3KooWDpJ7As7BWAwRMfu1VU2WCqNjvq387JEYKDBj4kx6nXTN";
+    var ma = container_registry::Multiaddr { .. };
+    assert(container_registry::multiaddr_parse(str("/ip4/10.0.0.2/tcp/5001/p2p/", pid), false, ma));
+    assert(ma.port == 5001 && !ma.quic);
+    var ma_s = str("");
+    assert(container_registry::multiaddr_format(ma, ma_s) && ma_s[..] == str("/ip4/10.0.0.2/tcp/5001/p2p/", pid)[..]);
+    assert(!container_registry::multiaddr_parse(str("/ip4/127.0.0.1/tcp/5001/p2p/", pid), false, ma));
+    assert(container_registry::multiaddr_parse(str("/ip4/10.0.0.2/udp/5001/quic-v1/p2p/", pid), false, ma) && ma.quic);
+    var psk_k: u8[32] = [0; 32];
+    let good_psk = "/key/swarm/psk/1.0.0/\n/base16/\n0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+    let zero_psk = "/key/swarm/psk/1.0.0/\n/base16/\n0000000000000000000000000000000000000000000000000000000000000000\n";
+    assert(container_registry::libp2p_psk_parse(good_psk, psk_k) && psk_k[0] == 1 && psk_k[31] == 0xef);
+    assert(!container_registry::libp2p_psk_parse(zero_psk, psk_k));
+    var psk_out = str("");
+    assert(container_registry::libp2p_psk_format(psk_k, psk_out) && psk_out[..] == good_psk);
     print("E2E OK");
 }
