@@ -33,3 +33,8 @@ get_blob 接管一个已连接的明文套接字，读取有 Content-Length 的 
 - `spegel_mirror_allowed(origin, configured_nl)`：匹配已配置的镜像源列表（支持 `*` 与 `_default` 通配，始终拒绝 `localhost`/环回地址防自镜像）。
 - `spegel_route_plan(req, is_mirror_header, local_has, peers_nl, peer_out)`：返回 `0(SERVE_LOCAL)`、`1(PROXY_PEER)`、`2(MISS_NO_LOOP)` 或 `3(MISS_NO_PEERS)`；携带对端镜像标记且本地缺失时必返 `MISS_NO_LOOP`，阻断 P2P 代理环路。
 - `SpegelPeerTable`（64 槽）：提供 `spegel_advertise`、`spegel_withdraw` 与 `spegel_resolve`（过滤自身节点与重复条目）。
+
+### libp2p Multiaddr 与私网 PSK 编解码（github.com/libp2p/go-libp2p）
+
+- `multiaddr_parse`、`multiaddr_format`：编解码 `/ip4/<ipv4>/tcp/<port>/p2p/<peer_id>`、`/ip4/<ipv4>/udp/<port>/quic-v1/p2p/<peer_id>` 及 `/dns4/<host>/tcp/<port>/p2p/<peer_id>`，校验 IPv4、端口范围（1..65535）、Base58btc PeerID 与可选环回拒绝。
+- `libp2p_psk_parse`、`libp2p_psk_format`：编解码 `/key/swarm/psk/1.0.0/\n/base16/\n<64-hex>` 32 字节私网预共享密钥，拒绝全零弱密钥与非十六进制输入。

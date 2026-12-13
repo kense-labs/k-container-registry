@@ -19,3 +19,7 @@ kense 主仓库 ecosystem/checks/private-mirror 记录真实 Registry 与 contai
 ## Spegel 分布式镜像路由
 
 新增 96 项 `spegel` 请求解析、`:latest` 标签拦截、环回源拦截、镜像环路阻断（`MISS_NO_LOOP`）与对等路由表判据，TLC 边界增至 1619 和 1620。移除镜像头环路阻断应触发反例。
+
+## libp2p Multiaddr 与私网 PSK
+
+新增 64 项 Multiaddr 解析/回写与 libp2p PSK v1 32 字节密钥校验（含全零弱密钥拒绝），TLC 边界增至 1683 和 1684。
