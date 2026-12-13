@@ -1,19 +1,19 @@
 # 有限域契约验证
 
-- 实现提交 `ac0fe645d007a1fd4818f85a4e47a0dffa942653`，工具 `k v0.4.1-65-gaa152f5 (runtime ad0b647c1a57)`
-- [端到端程序](../tests/e2e.k) 通过。验证范围为接管已连接套接字，使用 HTTP/1.1 GET 获取 Registry v2 blob，要求 Content-Length、HTTP 200 和期望大小，核对可选摘要头与实际 SHA-256 后才交付，失败关闭连接并保留输出。支持 K3s registries.yaml 子集解析、镜像源及双向 TLS 路径配置、受管 hosts.toml 同步。新增面向 spegel-org/spegel 的分布式 OCI 镜像请求解析、:latest 标签过滤、环回源拦截、防代理环路路由决策与有界对等路由表。未实现 libp2p DHT 网络传输。
-- [独立判据及枚举](model.k) 生成 1620 个观察值，期望为真的有 302 个，为假的有 1318 个。
-- 输入边界为保留原 1524 项 blob 校验、端点归一化与 registries.yaml 判据，新增 32 项 Spegel 请求解析与 :latest 过滤、16 项源站白名单/环回拦截、32 项环路阻断与路由规划及 16 项对等路由表判据，共 1620 项。
-- 契约文件 SHA-256 为 `50b4e55772d1d9c20e9be5d457ef7d8ec5ed7c07ce508ff09edd8f53e1b6a21c`。
+- 实现提交 `9ff271658b89dd2334f1bfe2632357a72623e020`，工具 `k v0.4.1-65-gaa152f5 (runtime ad0b647c1a57)`
+- [端到端程序](../tests/e2e.k) 通过。验证范围为支持 Registry v2 对象读取、hosts.toml 同步、Spegel 分布式镜像路由，并新增面向 go-libp2p 的 Multiaddr 编解码（/ip4/tcp|udp/quic-v1/p2p 与 /dns4）及私网 PSK v1（/key/swarm/psk/1.0.0/base16）32 字节密钥与全零弱密钥拒绝。
+- [独立判据及枚举](model.k) 生成 1684 个观察值，期望为真的有 320 个，为假的有 1364 个。
+- 输入边界为保留原 1620 项判据，新增 32 项 Multiaddr 编解码判据及 32 项 libp2p PSK v1 编解码与弱密钥判据，共 1684 项。
+- 契约文件 SHA-256 为 `c192267b701b42689ed1565403dd2c352750475683f9cdd891371f1b3913c0ed`。
 
 ## 结果
 
 ```text
-states: 3239 generated, 1620 distinct, 0 left on queue, depth 2
-actions (times enabled): Done=1619 Evaluate=1619
+states: 3367 generated, 1684 distinct, 0 left on queue, depth 2
+actions (times enabled): Done=1683 Evaluate=1683
 VERDICT: PASS
-states: 3241 generated, 1621 distinct, 0 left on queue, depth 2
-actions (times enabled): Done=1620 Evaluate=1620
+states: 3369 generated, 1685 distinct, 0 left on queue, depth 2
+actions (times enabled): Done=1684 Evaluate=1684
 VERDICT: PASS
 ```
 
@@ -21,7 +21,7 @@ TLC 穷举前 N−1 和全部 N 个观察值。每个编号由 K 测试程序的
 
 ## 反例
 
-在临时副本把 `    if is_mirror_header { return 2; }` 改为 `    if false && is_mirror_header { return 2; }` 后，第 1580 号观察值出现反例。预期 1，实际 0，后置条件 1。模型中反转 Observed 判断也触发 ContractHolds 违规。原始源码未被更改。
+在临时副本把 `    if all_zero { return false; }` 改为 `    if false && all_zero { return false; }` 后，第 1670 号观察值出现反例。预期 0，实际 1，后置条件 0。模型中反转 Observed 判断也触发 ContractHolds 违规。原始源码未被更改。
 
 ## 复核
 
